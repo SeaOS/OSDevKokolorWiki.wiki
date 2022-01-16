@@ -1,0 +1,361 @@
+Résultat à la fin de ce tutoriel :
+!https://devse.wiki/x86_64/assets/tutoriel-hello-world-result.png!
+
+Dans cette partie vous allez faire un paterne en 64 Bits.
+Pour ce projet vous utiliserez donc :
+    • Un compilateur comme clang/gcc
+    • Un bootloader comme limine
+    • Echfs comme système de fichiers
+Vous utiliserez echfs comme système de fichier il est assez simple d'utilisation pour les débutants, normalement sans echfs, il faut créer un disque, le partitionner, le monter, installer un système de fichier, ajouter nos fichier... En utilisant echfs avec son outil echfs-utils, c'est bien plus simple. 
+Vous devez donc cloner limine dans la source de votre projet (ou en le rajoutant en sous module git), il est fortement recommandé d'utiliser la branche qui contient les binaires.
+
+*_Commençons!_*
+
+Pour commencer, créez un dossier src pour les fichiers .c et créez un dossier include pour les .h.
+
+Ensuite, clonez limine à la racine.
+
+Pour cloner Limine :
+
+<pre><code>git clone https://github.com/limine-bootloader/limine.git --branch=v2.0-branch-binary –depth=1
+</code></pre>
+
+*_Le Makefile_*
+
+Maintenant, nous devons créer le Makefile.
+
+Commencez par créer un fichier nommé Makefile sans format de fichiers.
+
+Pour commencer vous devez obtenir tout les fichier '.c' avec wildcards et obtenir le fichier objet '.o' équivalent à ce fichier c :
+<pre><code>SRCS := $(wildcard ./src/**.c)
+OBJS := $(SRCS:.c=.o)
+</code></pre>
+Ensuite définissez le compilateur et le linker : 
+<pre><code>CC = clang
+LD = ld
+</code></pre>
+Ensuite, juste avant de compiler les fichiers .c, il faut changer certains flags du compilateur:
+
+
+
+* -ffreestanding: Active l'environnement freestanding, cela signifie que le compilateur désactive les librairies standards du C (faites pour GNU/linux). Il signifie aussi que les programmes ne commencent pas forcément à main.
+* -O1: Vous pouvez utiliser -O2 ou même -O3 même si rarement le compilateur peut retirer des bouts de code qui ne devraient pas être retiré.
+bouts de code qui ne devraient pas être retiré.
+* -m64: Active le 64bit.
+* -mno-red-zone: Désactive la red-zone (en mode 64bit).
+* -mno-sse: Désactive l'utilisation de l'sse.
+* -mno-avx: Désactive l'utilisation de l'avx.
+* -fno-stack-protector: Désactive la protection de la stack.
+* -fno-pic: produit un code qui n'est pas 'indépendant de la position'.
+* -no-pie: Ne produit pas un executable avec une position indépendante.
+* -masm=intel: Utilise l'asm intel pour la génération de code.
+
+Donc : 
+
+<pre><code>CFLAGS :=                  \
+    -Isrc                   \
+    -std=c11                \
+    -ffreestanding          \
+    -fno-stack-protector    \
+    -fno-pic                \
+    -no-pie                 \
+    -O1                     \
+    -m64                    \
+    -g                      \
+    -masm=intel             \
+    -mno-red-zone           \
+    -mno-sse                \
+    -mno-avx                
+</code></pre>
+
+Maintenant vous pouvez rajouter un Target a votre Makefile pour compiler vos fichier C en objet:
+<pre><code>.SUFFIXE: .c
+.o: $(SRCS)
+    $(CC) $(CFLAGS) -c $< -o $@
+</code></pre>
+*_Le Linkage_*
+
+Il vous faut un fichier pour lier les fichiers objets qui avant, étaient des .c, des .asm, etc...
+C'est comme ça que l'on peut lier du asm avec du C par exemple.
+
+Le ENTRY(kernel_start est la fonction principale dans le fichier principal de votre système d'exploitation
+
+Le linker.ld : 
+<pre><code>ENTRY(kernel_start)
+
+SECTIONS
+{
+    kernel_phys_offset = 0xffffffff80100000;
+    . = kernel_phys_offset;
+    
+    .stivale2hdr ALIGN(4K):
+    {
+        KEEP(*(.stivale2hdr))
+    }
+    
+    .text ALIGN(4K):
+    {
+        *(.text*)
+    }
+    
+    .rodata ALIGN(4K):
+    {
+        *(.rodata*)
+    }
+    
+    .data  ALIGN(4K):
+    {
+        *(.data*)
+    }
+    
+    .bss  ALIGN(4K) :
+    {
+        *(COMMON)
+        *(.bss*)
+    }
+}
+</code></pre>
+
+Comme pour la compilation des fichiers C, vous devez passer des arguments spécifiques :
+
+    -z max-page-size=0x1000: Signifie que la taille max d'une page ne peut pas dépasser 0x1000 (4096).
+    -nostdlib Demande à ne pas utiliser la librairie standard.
+    -T{CHEMIN_DU_FICHIER_DE_LINKING}: Demande à utiliser le fichier de linking.
+
+Donc ici :
+<pre><code>LD_FLAGS :=                 \
+    -nostdlib               \
+    -Tsrc/link.ld           \
+    -z max-page-size=0x1000
+
+</code></pre>
+En utilisant un nouvelle Target dans le fichier Makefile, vous pouvez lier les fichiers objets en un kernel.elf :
+<pre><code>kernel.elf: $(OBJS)
+    $(LD) $(LD_FLAGS) $(OBJS) -o $@
+</code></pre>
+*_Création du fichier de configuration du Bootloader_*
+Avant de continuer, vous devez créer un fichier limine.cfg. C'est un fichier lu par limine qui paramètre certaines options et permet de pointer où se trouve le kernel dans le disque :
+<pre><code>:mykernel
+PROTOCOL=stivale2
+KERNEL_PATH=boot:///kernel.elf</code></pre>
+Comme nous avons tout lier dans le kernel.elf nous allons charger le kernel.elf. 
+Ici vous voulez définir l'entrée mykernel qui a le protocole stivale2 et qui a comme fichier elf pour le kernel: /kernel.elf dans la partition de boot.
+Stivale2 est une librairie assez complète avec framebuffer, etc...
+
+*_Création du disque avec Echfs_*
+
+Pour commencer il faut créer un path pour le disk en haut avec CC, LD, etc...
+<pre><code>KERNEL_DISK := disk.hdd</code></pre>
+Ensuite dans la target de création du disque du makefile: Vous créez un fichier disk.hdd vide de taille 8M (avec dd).
+
+<pre><code>dd if=/dev/zero bs=8M count=0 seek=64 of=$(KERNEL_DISK)</code></pre>
+Vous formatez le disque pour utiliser un système de partition MBR avec 1 seule partition (qui prend tout le disque).
+
+<pre><code>parted -s $(KERNEL_DISK) mklabel msdos</code></pre>
+<pre><code>parted -s $(KERNEL_DISK) mkpart primary 1 100%</code></pre>
+
+Ensuite, clonez echfs : 
+<pre><code>https://github.com/echfs/echfs.git</code></pre>
+
+Et puis allez dans son répertoire et faites make et retournez en arrière (cd ../)
+
+Vous utilisez echfs-utils pour formater la partition en echfs et pour rajouter le fichier kernel, le fichier config pour limine, et un fichier système pour limine (limine.sys).
+
+<pre><code>echfs/echfs-utils -m -p0 $(KERNEL_DISK) quick-format 4096 # taille de block de 4096
+echfs/echfs-utils -m -p0 $(KERNEL_DISK) import kernel.elf kernel.elf
+echfs/echfs-utils -m -p0 $(KERNEL_DISK) import limine.cfg limine.cfg
+echfs/echfs-utils -m -p0 $(KERNEL_DISK) import ./limine/limine.sys limine.sys
+</code></pre>
+
+Puis vous installez limine sur la partition echfs:
+
+<pre><code>./limine/limine-install-linux-x86_64 $(KERNEL_DISK)</code></pre>
+
+Ce qui donne comme résultat:
+
+<pre><code>$(KERNEL_DISK): kernel.elf 
+    rm -f $(KERNEL_DISK)
+    dd if=/dev/zero bs=8M count=0 seek=64 of=$(KERNEL_DISK)
+    parted -s $(KERNEL_DISK) mklabel msdos
+    parted -s $(KERNEL_DISK) mkpart primary 1 100%
+    echfs-utils -m -p0 $(KERNEL_DISK) quick-format 4096
+    echfs-utils -m -p0 $(KERNEL_DISK) import kernel.elf kernel.elf
+    echfs-utils -m -p0 $(KERNEL_DISK) import limine.cfg limine.cfg
+    echfs-utils -m -p0 $(KERNEL_DISK) import ./limine/limine.sys limine.sys
+    ./limine/limine-install-linux-x86_64 $(KERNEL_DISK)
+</code></pre>
+
+*_Execution du Système_*
+
+Une fois le disque créé, vous allez faire une cible : run. Elle servira plus tard quand vous pourrez enfin tester votre kernel.
+
+Elle est assez simple: vous lançez qemu-system-x86_64, avec une mémoire de 512M, on active kvm (une accélération pour l'émulation), on utilisera un iso crée plus tard, et des options de debug, comme :
+<pre><code>run: $(KERNEL_DISK)
+    qemu-system-x86_64 -m 512M -s -device pvpanic -serial stdio -enable-kvm -d cpu_reset -cdrom kernel.iso
+</code></pre>
+
+*_Le code_*
+
+Après avoir tout configuré avec le makefile, vous pouvez commencer à coder !
+
+Vous commencerez par créer un fichier kernel.c dans le dossier src (le nom du fichier n'est pas obligé d'être kernel.c).
+
+Mais avant vous devez rajouter le header du bootloader, qui permet de donner des informations/configurer le bootloader quand il charge le kernel, ici nous utilisons le protocole stivale 2, nous recommandons d'utiliser "le code/header de Stivale2":https://github.com/stivale/stivale/blob/master/stivale2.h qui facilite la création du header.
+
+Vous allez créer une variable dans le kernel.c du type stivale2_header, vous demandez au linker de la positioner dans la section ".stivale2hdr" et de forcer le fait qu'elle soit utilisée (pour éviter que le compilateur vire l'entrée automatiquement).
+
+<pre><code>__attribute__((section(".stivale2hdr"), used))
+struct stivale2_header header = { /* entrées */ };
+</code></pre>
+
+Puis vous remplissez toutes les entrées du header: Il faut commencer par créer une variable pour définir le stack du kernel. Vous utiliserez un stack de taille 32768 (32K) soit :
+
+<pre><code>#define STACK_SIZE 32768
+char kernel_stack[STACK_SIZE];
+</code></pre>
+Et : 
+<pre><code>struct stivale2_header header = {.stack = (uintptr_t)kernel_stack + (STACK_SIZE) }</code></pre>
+
+Donc ça donne ça : 
+<pre><code>__attribute__((section(".stivale2hdr"), used))
+static struct stivale2_header stivale_hdr = {
+    .stack = (uintptr_t)kernel_stack + STACK_SIZE,
+    .entry_point = 0,
+    .flags = 0,
+};
+
+#define STACK_SIZE 32768
+char kernel_stack[STACK_SIZE];
+</code></pre>
+
+Maintenant, vous allez configurer le framebuffer. Pour le moment, vous voulez le mettre en pixel et non en texte : car vous allez essayez de remplir l'écran avec un paterne. Vous devez définir la longueur et largeur du framebuffer (ici vous utiliserez une résolution de: 800x600) et 32 bit par pixel (donc framebuffer_bpp=32).
+
+Donc : 
+<pre><code>static struct stivale2_header_tag_framebuffer framebuffer_header_tag = 
+{
+    .tag = 
+    {
+        .identifier = STIVALE2_HEADER_TAG_FRAMEBUFFER_ID,
+        .next = 0
+    },
+    .framebuffer_width  = 1440,
+    .framebuffer_height = 900,
+    .framebuffer_bpp    = 32
+}; 
+</code></pre>
+
+Ensuite, initialisez variable tags du stivale2_header à l'adresse du tag du framebuffer soit :
+
+<pre><code>__attribute__((section(".stivale2hdr"), used))
+static struct stivale2_header stivale_hdr = 
+{
+    .stack = (uintptr_t)kernel_stack + STACK_SIZE,
+    .entry_point = 0,
+    .flags = 0,
+    .tags = (uintptr_t)&framebuffer_header_tag
+};
+</code></pre>
+
+Pour finir vous devriez avoir ça : 
+<pre><code>#define STACK_SIZE 32768
+char kernel_stack[STACK_SIZE];
+
+static struct stivale2_header_tag_framebuffer framebuffer_header_tag = 
+{
+    .tag = {
+        .identifier = STIVALE2_HEADER_TAG_FRAMEBUFFER_ID,
+        .next = 0 // fin de la liste
+    },
+    .framebuffer_width  = 1440,
+    .framebuffer_height = 900,
+    .framebuffer_bpp    = 32
+}; 
+
+__attribute__((section(".stivale2hdr"), used))
+static struct stivale2_header stivale_hdr = {
+    .stack = (uintptr_t)kernel_stack + STACK_SIZE,
+    .entry_point = 0,
+    .flags = 0,
+    .tags = (uintptr_t)&framebuffer_header_tag
+};
+</code></pre>
+
+*_L'Entrée_*
+
+Après la mise en place du header pour le bootloader vous devez programmer le point d'entrée, kernel_start, c'est une fonction qui ne retourne rien mais qui a un struct stivale2_struct* comme argument. Cet argument (ici boot_info) représente les informations passées par le bootloader.
+
+<pre><code>void kernel_start(struct stivale2_struct *boot_info)
+{
+    while(1);
+}
+</code></pre>
+
+*_Lire le boot_info_*
+
+Il est important avant de continuer de mettre en place quelques fonctions utilitaires qui permettent de lire le boot_info car il doit être lu comme une liste lié (comme le header stivale2). Par exemple si on veut obtenir l'entrée qui contient des informations à propos du framebuffer, vous devez regarder toutes les entrées et trouver celle qui a un identifiant pareil à celle du framebuffer.
+
+<pre><code>void *stivale2_find_tag(struct stivale2_struct *boot_info, uint64_t tag_id)
+{
+    struct stivale2_tag *current = (void *)bootloader_data->tags;
+    while(current != NULL)
+    {    
+        if (current->identifier == tag_id)
+        {
+            return current;
+        }
+
+        current = (void *)current->next;
+    }
+    return NULL;
+}
+</code></pre>
+
+Ce qui permettra plus tard d'obtenir le tag contenant des informations à propos du framebuffer comme ceci:
+
+<pre><code>stivale2_find_tag(bootloader_data, STIVALE2_STRUCT_TAG_FRAMEBUFFER_ID);</code></pre>
+
+*_Le fameux paterne RGB_*
+
+Le Framebuffer est structuré comme ça : 
+<pre><code>struct framebuffer_pixel
+{
+    uint8_t blue;
+    uint8_t green;
+    uint8_t red;
+    uint8_t __unused;
+} __attribute__((packed));
+</code></pre>
+
+Vous rajoutez ensuite dans kernel_start du code pour remplir le framebuffer avec un paterne.
+
+Pour commencer il faut obtenir le tag du framebuffer, il est passé dans le tag STIVALE2_STRUCT_TAG_FRAMEBUFFER_ID du bootloader_data
+
+Il faut utiliser stivale2_find_tag:
+
+<pre><code>struct stivale2_struct_tag_framebuffer *framebuffer_tag;
+framebuffer_tag = stivale2_find_tag(bootloader_data, STIVALE2_STRUCT_TAG_FRAMEBUFFER_ID);
+</code></pre>
+
+Maintenant le tag contient la taille du framebuffer, et son adresse.
+
+Pour utiliser l'adresse il faut la convertir en un pointeur framebuffer_pixel:
+
+<pre><code>struct framebuffer_pixel* framebuffer = framebuffer_tag->framebuffer_addr;
+</code></pre>
+
+Nous avons une table qui contient chaque pixel de framebuffer_tag->framebuffer_width de longueur et de framebuffer_tag->framebuffer_height de hauteur, donc vous allez faire une boucle for :
+
+<pre><code>for(size_t x = 0; x < framebuffer_tag->framebuffer_width; x++)
+{
+    for(size_t y = 0; y < framebuffer_tag->framebuffer_height; y++)
+    {
+        size_t raw_position = x + y * framebuffer_tag->framebuffer_width; 
+
+        framebuffer[raw_position].blue = x ^ y;
+        framebuffer[raw_position].red = (y * 2) ^ (x * 2);
+        framebuffer[raw_position].green = (y * 4) ^ (x * 4);
+    }
+}
+</code></pre>
+
+*_Et voilà !_*
